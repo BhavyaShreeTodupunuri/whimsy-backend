@@ -1,9 +1,12 @@
-
 package com.whimsy.backend.controller;
 
 import com.whimsy.backend.entity.User;
 import com.whimsy.backend.repository.UserRepository;
+import com.whimsy.backend.security.OwnerRoleHelper;
+import jakarta.servlet.http.HttpSession;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -21,32 +24,41 @@ public class UserController {
 
     @PutMapping("/profile")
     public ResponseEntity<?> updateProfile(
-            @RequestBody Map<String, Object> data) {
+            @RequestBody Map<String, Object> data,
+            HttpSession session) {
 
-        // The current frontend sends profile fields without an email.
-        // Use the email only if it is present; otherwise return a clear error.
-        Object emailValue = data.get("email");
+        Object userId = session.getAttribute("userId");
 
-        if (emailValue == null || emailValue.toString().isBlank()) {
-            return ResponseEntity.badRequest().body(Map.of(
-                "message",
-                "The frontend must send the signed-in user's email to update the profile."
+        if (!(userId instanceof Long)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
+                "message", "Please sign in."
             ));
         }
 
-        String email = emailValue.toString().trim().toLowerCase();
-
-        Optional<User> optionalUser = userRepository.findByEmail(email);
+        Optional<User> optionalUser = userRepository.findById((Long) userId);
 
         if (optionalUser.isEmpty()) {
-            return ResponseEntity.status(404).body(Map.of(
-                "message", "User not found."
+            session.invalidate();
+            SecurityContextHolder.clearContext();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
+                "message", "Please sign in again."
             ));
         }
 
         User user = optionalUser.get();
 
-        if (data.get("name") instanceof String name) {
+        Object emailValue = data.get("email");
+        if (emailValue != null && !emailValue.toString().isBlank()) {
+            String requestedEmail = OwnerRoleHelper.normalizeEmail(emailValue.toString());
+            String signedInEmail = OwnerRoleHelper.normalizeEmail(user.getEmail());
+            if (!requestedEmail.equals(signedInEmail)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                    "message", "You can only update your own profile."
+                ));
+            }
+        }
+
+        if (data.get("name") instanceof String name && !name.isBlank()) {
             user.setName(name.trim());
         }
 
@@ -61,6 +73,7 @@ public class UserController {
             "name", savedUser.getName() == null ? "" : savedUser.getName(),
             "email", savedUser.getEmail(),
             "phone", savedUser.getPhone() == null ? "" : savedUser.getPhone(),
+            "roles", OwnerRoleHelper.effectiveRoles(savedUser),
             "message", "Profile updated successfully."
         ));
     }

@@ -32,6 +32,19 @@ public class OrderRecord {
     private BigDecimal total;
 
     private String status = "PLACED";
+
+    @Column(length = 32)
+    private String paymentMethod = "RAZORPAY";
+
+    @Column(length = 32)
+    private String paymentStatus = "PENDING";
+
+    @Column(unique = true, length = 100)
+    private String razorpayOrderId;
+
+    @Column(unique = true, length = 100)
+    private String razorpayPaymentId;
+
     private LocalDateTime createdAt = LocalDateTime.now();
 
     @Lob
@@ -73,6 +86,18 @@ public class OrderRecord {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+
+    public String getPaymentMethod() { return paymentMethod; }
+    public void setPaymentMethod(String paymentMethod) { this.paymentMethod = paymentMethod; }
+
+    public String getPaymentStatus() { return paymentStatus; }
+    public void setPaymentStatus(String paymentStatus) { this.paymentStatus = paymentStatus; }
+
+    public String getRazorpayOrderId() { return razorpayOrderId; }
+    public void setRazorpayOrderId(String razorpayOrderId) { this.razorpayOrderId = razorpayOrderId; }
+
+    public String getRazorpayPaymentId() { return razorpayPaymentId; }
+    public void setRazorpayPaymentId(String razorpayPaymentId) { this.razorpayPaymentId = razorpayPaymentId; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) {
