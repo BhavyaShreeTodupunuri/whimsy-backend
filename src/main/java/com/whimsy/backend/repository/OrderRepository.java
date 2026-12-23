@@ -1,10 +1,7 @@
-
 package com.whimsy.backend.repository;
 
 import com.whimsy.backend.entity.OrderRecord;
-import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -20,8 +17,9 @@ public interface OrderRepository
 
     Optional<OrderRecord> findByRazorpayOrderId(String razorpayOrderId);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select o from OrderRecord o where o.razorpayOrderId = :razorpayOrderId")
+    @Query(
+            value = "SELECT * FROM customer_orders WHERE razorpay_order_id = :razorpayOrderId FOR UPDATE",
+            nativeQuery = true)
     Optional<OrderRecord> findByRazorpayOrderIdForUpdate(@Param("razorpayOrderId") String razorpayOrderId);
 
     Optional<OrderRecord> findByRazorpayPaymentId(String razorpayPaymentId);
@@ -30,4 +28,3 @@ public interface OrderRepository
             String razorpayOrderId,
             String razorpayPaymentId);
 }
-

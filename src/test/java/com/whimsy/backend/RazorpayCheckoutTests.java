@@ -79,6 +79,25 @@ class RazorpayCheckoutTests {
     }
 
     @Test
+    void lockingQueriesUseTidbCompatibleNativeForUpdateWithoutLockAnnotation() throws Exception {
+        var orderMethod = OrderRepository.class.getMethod("findByRazorpayOrderIdForUpdate", String.class);
+        assertNull(orderMethod.getAnnotation(org.springframework.data.jpa.repository.Lock.class));
+        var orderQuery = orderMethod.getAnnotation(org.springframework.data.jpa.repository.Query.class);
+        assertNotNull(orderQuery);
+        assertTrue(orderQuery.nativeQuery());
+        assertTrue(orderQuery.value().endsWith("FOR UPDATE"));
+        assertFalse(orderQuery.value().toUpperCase().contains("FOR UPDATE OF"));
+
+        var productMethod = ProductRepository.class.getMethod("findByIdForUpdate", Long.class);
+        assertNull(productMethod.getAnnotation(org.springframework.data.jpa.repository.Lock.class));
+        var productQuery = productMethod.getAnnotation(org.springframework.data.jpa.repository.Query.class);
+        assertNotNull(productQuery);
+        assertTrue(productQuery.nativeQuery());
+        assertTrue(productQuery.value().endsWith("FOR UPDATE"));
+        assertFalse(productQuery.value().toUpperCase().contains("FOR UPDATE OF"));
+    }
+
+    @Test
     void formatsBrandedOrderReferenceFromCreatedAtYearAndId() {
         assertEquals("WHM-2026-0004",
                 OrderController.formatOrderReference(4L, java.time.LocalDateTime.of(2026, 12, 22, 10, 0)));
