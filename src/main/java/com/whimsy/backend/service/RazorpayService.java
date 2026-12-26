@@ -163,6 +163,23 @@ public class RazorpayService {
         }
 
         try {
+            RazorpayPaymentDetails payment = fetchPayment(razorpayPaymentId);
+            return "captured".equals(payment.status())
+                    && razorpayOrderId.trim().equals(payment.orderId())
+                    && payment.amountPaise() == expectedAmountPaise
+                    && "INR".equalsIgnoreCase(payment.currency());
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    public RazorpayPaymentDetails fetchPayment(String razorpayPaymentId) {
+        requireConfigured();
+        if (isBlank(razorpayPaymentId)) {
+            throw new IllegalArgumentException("Razorpay payment ID is required.");
+        }
+
+        try {
             String encodedPaymentId = URLEncoder.encode(
                     razorpayPaymentId.trim(),
                     StandardCharsets.UTF_8);
@@ -177,13 +194,21 @@ public class RazorpayService {
                     request,
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 
+            if (response.statusCode() == 400 || response.statusCode() == 404) {
+                throw new IllegalArgumentException("Invalid or unknown Razorpay payment ID.");
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new RazorpayGatewayException("Unable to verify payment with Razorpay.");
             }
 
             JsonNode json = mapper.readTree(response.body());
-            return isCapturedPaymentValid(json, razorpayOrderId.trim(), expectedAmountPaise);
-        } catch (RazorpayGatewayException ex) {
+            return new RazorpayPaymentDetails(
+                    json.path("id").asText(razorpayPaymentId.trim()),
+                    json.path("order_id").asText("").trim(),
+                    json.path("status").asText("").trim(),
+                    json.path("amount").asLong(-1L),
+                    json.path("currency").asText("").trim());
+        } catch (IllegalArgumentException | RazorpayGatewayException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new RazorpayGatewayException("Unable to verify payment with Razorpay.", ex);
@@ -238,6 +263,14 @@ public class RazorpayService {
             long amountPaise,
             String currency,
             String keyId) {
+    }
+
+    public record RazorpayPaymentDetails(
+            String id,
+            String orderId,
+            String status,
+            long amountPaise,
+            String currency) {
     }
 
     public static class RazorpayNotConfiguredException extends RuntimeException {

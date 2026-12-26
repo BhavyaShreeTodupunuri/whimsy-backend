@@ -15,6 +15,9 @@ import com.whimsy.backend.repository.OrderRepository;
 import com.whimsy.backend.repository.ProductRepository;
 import com.whimsy.backend.repository.UserRepository;
 import com.whimsy.backend.security.OwnerRoleHelper;
+import com.whimsy.backend.service.OrderCheckoutService;
+import com.whimsy.backend.service.RazorpayService;
+import com.whimsy.backend.service.RazorpayService.RazorpayPaymentDetails;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -34,6 +37,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -53,7 +57,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         CartController.class,
         UserController.class
 })
-@Import(SecurityConfig.class)
+@Import({SecurityConfig.class, OrderCheckoutService.class})
 class AdminManagementTests {
 
     @Autowired
@@ -72,6 +76,9 @@ class AdminManagementTests {
 
     @MockitoBean
     private PasswordEncoder passwordEncoder;
+
+    @MockitoBean
+    private RazorpayService razorpayService;
 
     @Test
     void guestsReceive401AndCustomersReceive403OnAllOwnerManagementEndpoints() throws Exception {
@@ -93,6 +100,9 @@ class AdminManagementTests {
         mockMvc.perform(withCsrf(patch("/api/admin/orders/1/status"), guestSession)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"PACKED\"}"))
                 .andExpect(status().isUnauthorized());
+        mockMvc.perform(withCsrf(post("/api/admin/orders/reconcile"), guestSession)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"razorpayPaymentId\":\"pay_1\"}"))
+                .andExpect(status().isUnauthorized());
 
         MockHttpSession customerSession = signedInSession(20L, "buyer@example.com", OwnerRoleHelper.ROLE_CUSTOMER);
         mockMvc.perform(withCsrf(post("/api/products"), customerSession)
@@ -107,6 +117,9 @@ class AdminManagementTests {
                 .andExpect(status().isForbidden());
         mockMvc.perform(withCsrf(patch("/api/admin/orders/1/status"), customerSession)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"PACKED\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(withCsrf(post("/api/admin/orders/reconcile"), customerSession)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"razorpayPaymentId\":\"pay_1\"}"))
                 .andExpect(status().isForbidden());
     }
 
@@ -237,6 +250,91 @@ class AdminManagementTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"SHIPPED\"}"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void ownerCanReconcileCapturedPaymentIdempotentlyWithoutExposingPii() throws Exception {
+        MockHttpSession ownerSession = signedInSession(1L, OwnerRoleHelper.OWNER_EMAIL, OwnerRoleHelper.ROLE_OWNER);
+
+        Product product = new Product();
+        ReflectionTestUtils.setField(product, "id", 1L);
+        product.setName("Bow Clip");
+        product.setPrice(new BigDecimal("100.00"));
+        product.setStock(5);
+        when(productRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(product));
+
+        OrderRecord pending = order(9L, "PENDING_PAYMENT", LocalDateTime.of(2026, 12, 24, 0, 20));
+        pending.setPaymentStatus("PENDING");
+        pending.setRazorpayOrderId("order_rec_9");
+        pending.setRazorpayPaymentId(null);
+        pending.setSubtotal(new BigDecimal("200.00"));
+        pending.setTotal(new BigDecimal("230.00"));
+        pending.setItemsJson("[{\"id\":1,\"quantity\":2}]");
+
+        when(orderRepository.findByRazorpayOrderIdForUpdate("order_rec_9"))
+                .thenReturn(Optional.of(pending));
+        when(orderRepository.save(any(OrderRecord.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // Missing/blank payment ID -> 400
+        mockMvc.perform(withCsrf(post("/api/admin/orders/reconcile"), ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"razorpayPaymentId\":\"  \"}"))
+                .andExpect(status().isBadRequest());
+
+        // Invalid/unknown payment ID -> 400
+        when(razorpayService.fetchPayment("pay_missing"))
+                .thenThrow(new IllegalArgumentException("Invalid or unknown Razorpay payment ID."));
+        mockMvc.perform(withCsrf(post("/api/admin/orders/reconcile"), ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"razorpayPaymentId\":\"pay_missing\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Uncaptured payment -> 400
+        when(razorpayService.fetchPayment("pay_auth_only"))
+                .thenReturn(new RazorpayPaymentDetails("pay_auth_only", "order_rec_9", "authorized", 23000L, "INR"));
+        mockMvc.perform(withCsrf(post("/api/admin/orders/reconcile"), ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"razorpayPaymentId\":\"pay_auth_only\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Payment has not been captured."));
+        assertEquals(5, product.getStock());
+
+        // Amount mismatch -> 400
+        when(razorpayService.fetchPayment("pay_wrong_amt"))
+                .thenReturn(new RazorpayPaymentDetails("pay_wrong_amt", "order_rec_9", "captured", 10000L, "INR"));
+        mockMvc.perform(withCsrf(post("/api/admin/orders/reconcile"), ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"razorpayPaymentId\":\"pay_wrong_amt\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Payment amount does not match order total."));
+        assertEquals(5, product.getStock());
+
+        // Valid captured payment -> 200 reconciled, stock deducted once, no customer PII in response
+        when(razorpayService.fetchPayment("pay_valid_9"))
+                .thenReturn(new RazorpayPaymentDetails("pay_valid_9", "order_rec_9", "captured", 23000L, "INR"));
+        mockMvc.perform(withCsrf(post("/api/admin/orders/reconcile"), ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"razorpayPaymentId\":\"pay_valid_9\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("reconciled"))
+                .andExpect(jsonPath("$.orderId").value(9))
+                .andExpect(jsonPath("$.orderReference").value("WHM-2026-0009"))
+                .andExpect(jsonPath("$.orderStatus").value("PLACED"))
+                .andExpect(jsonPath("$.paymentStatus").value("PAID"))
+                .andExpect(jsonPath("$.razorpayOrderId").value("order_rec_9"))
+                .andExpect(jsonPath("$.razorpayPaymentId").value("pay_valid_9"))
+                .andExpect(jsonPath("$.customer").doesNotExist())
+                .andExpect(jsonPath("$.address").doesNotExist());
+        assertEquals(3, product.getStock());
+
+        // Duplicate reconciliation -> 200 already_confirmed, stock NOT deducted again
+        mockMvc.perform(withCsrf(post("/api/admin/orders/reconcile"), ownerSession)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"razorpayPaymentId\":\"pay_valid_9\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("already_confirmed"))
+                .andExpect(jsonPath("$.orderId").value(9));
+        assertEquals(3, product.getStock());
     }
 
     private MockHttpSession signedInSession(Long userId, String email, String role) {
